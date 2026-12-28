@@ -1,62 +1,32 @@
 /**
- * deploy.mjs — jinryo-memo 정적 빌드 후 Café24 FTP 업로드
- *
- * 사용: npm run deploy
- * 전제: npm run build 가 먼저 실행되어 out/ 디렉토리가 생성되어 있어야 함
+ * deploy.mjs — 정적 빌드(out/)를 Cafe24 에 SFTP 로만 올린다(평문 FTP 는 쓰지 않는다).
+ * 전제: npm run build 를 먼저 실행. 접속 정보(CAFE24_FTP_*)는 공용 금고에서 읽는다.
  */
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { readFileSync } from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
-import * as ftp from 'basic-ftp';
+const SCHEDULER_LIB = 'C:/github/scheduler/lib';
+export const SERVER_DIR = '/www/jinryo-memo';
+const LOCAL_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'out');
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.resolve(__dirname, '..');
+export async function deploy({ upload, env, localDir = LOCAL_DIR }) {
+  const { CAFE24_FTP_HOST: host, CAFE24_FTP_USER: user, CAFE24_FTP_PASS: password } = env;
+  if (!host || !user || !password) throw new Error('CAFE24_FTP_HOST / USER / PASS 가 없습니다.');
+  if (!existsSync(path.join(localDir, 'index.html'))) throw new Error('out/index.html 이 없습니다. 먼저 npm run build 를 실행하세요.');
+  // exclude 를 주면 공용 모듈은 평문 FTP 로 넘어가지 않는다(SFTP 전용).
+  await upload({ host, user, password, localDir, serverDir: SERVER_DIR, exclude: ['Thumbs.db', '.DS_Store'] });
+}
 
-// Café24 FTP 인증 정보를 scheduler .env.local 에서 읽음
-function loadEnv(filePath) {
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const lines = readFileSync(filePath, 'utf-8').split('\n');
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('#')) continue;
-      const idx = trimmed.indexOf('=');
-      if (idx === -1) continue;
-      const key = trimmed.slice(0, idx).trim();
-      const val = trimmed.slice(idx + 1).trim().replace(/^["']|["']$/g, '');
-      if (!process.env[key]) process.env[key] = val;
-    }
-  } catch {
-    // 파일 없으면 무시
+    const scheduler = (file) => import(pathToFileURL(`${SCHEDULER_LIB}/${file}`).href);
+    (await scheduler('secrets.mjs')).useSecretsOverride('scheduler/.env.local');
+    const { uploadDirWithFallback } = await scheduler('ftp.mjs');
+    await deploy({ upload: uploadDirWithFallback, env: process.env });
+    console.log(`업로드 완료: ${SERVER_DIR}`);
+  } catch (err) {
+    console.error('업로드 실패:', err.message);
+    process.exit(1);
   }
-}
-
-loadEnv('C:/github/scheduler/.env.local');
-loadEnv('C:/github/scheduler/.env');
-
-const HOST = process.env.CAFE24_FTP_HOST;
-const USER = process.env.CAFE24_FTP_USER;
-const PASS = process.env.CAFE24_FTP_PASS;
-const SERVER_DIR = '/www/jinryo-memo';
-const LOCAL_DIR = path.join(ROOT, 'out');
-
-if (!HOST || !USER || !PASS) {
-  console.error('❌ FTP 인증 정보 없음. CAFE24_FTP_HOST / USER / PASS 확인 필요');
-  process.exit(1);
-}
-
-console.log(`📤 FTP 업로드 시작: ${LOCAL_DIR} → ${SERVER_DIR}`);
-
-const client = new ftp.Client();
-client.ftp.verbose = false;
-
-try {
-  await client.access({ host: HOST, user: USER, password: PASS, secure: false });
-  await client.uploadFromDir(LOCAL_DIR, SERVER_DIR);
-  console.log('✅ FTP 업로드 완료');
-} catch (err) {
-  console.error('❌ FTP 업로드 실패:', err.message);
-  process.exit(1);
-} finally {
-  client.close();
 }

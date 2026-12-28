@@ -1,6 +1,7 @@
 "use client";
 
 import { FileText, Trash2 } from "lucide-react";
+import { exportVisitMemos } from "@/lib/storage";
 import type { VisitMemo } from "@/types/visitMemo";
 
 type RecordListProps = {
@@ -67,6 +68,16 @@ export function RecordList({ records, selectedId, onSelect, onDelete }: RecordLi
               </button>
             </div>
           ))}
+          <button
+            type="button"
+            onClick={() => exportVisitMemos(records)}
+            className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+          >
+            기록 파일로 받기
+          </button>
+          <p className="text-xs leading-5 text-slate-500">
+            받은 파일은 암호화되지 않습니다. 필요한 곳에만 두고 다 쓰면 지워 주세요.
+          </p>
         </div>
       )}
     </section>

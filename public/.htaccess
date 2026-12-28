@@ -1,0 +1,14 @@
+# https 전환은 꺼 둔 상태다. 서버 구성을 확인하지 못했고, 기록은 주소별로 저장돼 http 에서 쓴 것은 https 에서 보이지 않는다.
+# 켜기 전에: http 주소로 쓴 기록이 있으면 먼저 https 로 옮겨 적는다(옛 화면에는 내보내기가 없다).
+# 처음에는 R=302 로 확인한 뒤 301 로 바꾼다. (잠금·저장은 https 에서만 동작한다.)
+# <IfModule mod_rewrite.c>
+# RewriteEngine On
+# RewriteCond %{HTTPS} !=on
+# RewriteCond %{HTTP:X-Forwarded-Proto} !=https
+# RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=302,L]
+# </IfModule>
+<IfModule mod_headers.c>
+Header set X-Content-Type-Options "nosniff"
+Header set Referrer-Policy "no-referrer"
+Header set X-Frame-Options "DENY"
+</IfModule>

@@ -1,10 +1,18 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ClipboardPlus, Plus, RotateCcw, X } from "lucide-react";
 import { createEmptyMemo, createExampleMemo } from "@/lib/summary";
-import { deleteVisitMemo, loadVisitMemos, saveVisitMemo } from "@/lib/storage";
+import { createAutosave } from "@/lib/autosave";
+import {
+  deleteVisitMemo,
+  getServerVisitMemos,
+  loadVisitMemos,
+  saveVisitMemo,
+  subscribeVisitMemos,
+} from "@/lib/storage";
 import type { SubjectType, TemperatureRecord, VisitMemo } from "@/types/visitMemo";
+import { PrivacyPanel } from "./PrivacyPanel";
 import { RecordList } from "./RecordList";
 import { SafetyNotice } from "./SafetyNotice";
 import { SymptomSectionCard } from "./SymptomSectionCard";
@@ -13,6 +21,14 @@ import { VisitSummaryCard } from "./VisitSummaryCard";
 const SYMPTOM_TAGS = [
   "기침", "열", "콧물", "코막힘", "구토", "설사", "발진", "복통", "두통", "인후통",
 ];
+
+function hasAutosaveContent(memo: VisitMemo) {
+  return Boolean(
+    memo.mainSymptoms.trim() ||
+      memo.temperatureRecords.length > 0 ||
+      memo.medications.trim()
+  );
+}
 
 type InputProps = {
   label: string;
@@ -53,21 +69,13 @@ function TextArea({ label, value, placeholder, onChange }: InputProps) {
 function TempTimeline({
   records,
   onChange,
-  resetKey,
 }: {
   records: TemperatureRecord[];
   onChange: (records: TemperatureRecord[]) => void;
-  resetKey: number;
 }) {
   const [time, setTime] = useState("");
   const [temp, setTemp] = useState("");
   const tempRef = useRef<HTMLInputElement>(null);
-
-  // 폼 리셋 시 입력값 초기화
-  useEffect(() => {
-    setTime("");
-    setTemp("");
-  }, [resetKey]);
 
   function handleAdd() {
     if (!temp.trim()) return;
@@ -137,53 +145,41 @@ function TempTimeline({
 
 export function SymptomForm() {
   const [memo, setMemo] = useState<VisitMemo>(createEmptyMemo());
-  const [records, setRecords] = useState<VisitMemo[]>([]);
+  const records = useSyncExternalStore(
+    subscribeVisitMemos,
+    loadVisitMemos,
+    getServerVisitMemos
+  );
   const [selectedId, setSelectedId] = useState<string | undefined>();
-  const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved">("idle");
+  const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [noSave, setNoSave] = useState(false);
   const [savedAt, setSavedAt] = useState("");
   const [formKey, setFormKey] = useState(0);
-  const dirtyRef = useRef(false);
+  // 자동 저장 — 2초 디바운스. 잠그기 전에는 flush 로 바로 저장한다.
+  const [autosave] = useState(() =>
+    createAutosave({
+      save: saveVisitMemo,
+      worthSaving: hasAutosaveContent,
+      onSaved: (saved) => {
+        setMemo((prev) => ({ ...prev, id: saved.id, createdAt: saved.createdAt }));
+        setSelectedId(saved.id);
+        setSaveStatus("saved");
+        setSavedAt(
+          new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" })
+        );
+      },
+      onError: () => setSaveStatus("error"),
+    })
+  );
 
-  useEffect(() => {
-    setRecords(loadVisitMemos());
-  }, []);
-
-  // 자동 저장 — 2초 디바운스
-  useEffect(() => {
-    if (!dirtyRef.current) return;
-
-    const hasContent =
-      memo.mainSymptoms.trim() ||
-      memo.temperatureRecords.length > 0 ||
-      memo.medications.trim();
-
-    if (!hasContent) {
-      setSaveStatus("idle");
-      return;
-    }
-
-    setSaveStatus("saving");
-    const timer = setTimeout(() => {
-      dirtyRef.current = false;
-      const nextRecords = saveVisitMemo(memo);
-      setRecords(nextRecords);
-      const saved = memo.id
-        ? (nextRecords.find((r) => r.id === memo.id) ?? nextRecords[0])
-        : nextRecords[0];
-      setMemo((prev) => ({ ...prev, id: saved.id, createdAt: saved.createdAt }));
-      setSelectedId(saved.id);
-      setSaveStatus("saved");
-      setSavedAt(
-        new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" })
-      );
-    }, 2000);
-
-    return () => clearTimeout(timer);
-  }, [memo]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => autosave.setPaused(noSave), [autosave, noSave]);
+  useEffect(() => () => autosave.dispose(), [autosave]);
 
   function update<K extends keyof VisitMemo>(key: K, value: VisitMemo[K]) {
-    setMemo((prev) => ({ ...prev, [key]: value }));
-    dirtyRef.current = true;
+    const next = { ...memo, [key]: value };
+    setMemo(next);
+    autosave.update(next);
+    setSaveStatus(hasAutosaveContent(next) ? "saving" : "idle");
   }
 
   function appendSymptomTag(tag: string) {
@@ -192,9 +188,9 @@ export function SymptomForm() {
   }
 
   function resetForm(next: VisitMemo) {
+    autosave.reset();
     setMemo(next);
     setSelectedId(next.id || undefined);
-    dirtyRef.current = false;
     setSaveStatus("idle");
     setSavedAt("");
     setFormKey((k) => k + 1);
@@ -214,13 +210,17 @@ export function SymptomForm() {
   }
 
   function handleDelete(id: string) {
-    const next = deleteVisitMemo(id);
-    setRecords(next);
+    if (!window.confirm("이 기록을 지울까요? 지우면 되살릴 수 없습니다.")) return;
     if (selectedId === id) handleReset();
+    void deleteVisitMemo(id).catch(() => setSaveStatus("error"));
   }
 
   const statusText =
-    saveStatus === "saving"
+    noSave
+      ? "저장하지 않는 중입니다. 화면을 닫으면 사라집니다."
+      : saveStatus === "error"
+      ? "저장하지 못했습니다. 화면을 닫기 전에 내용을 복사해 주세요."
+      : saveStatus === "saving"
       ? "저장 중..."
       : saveStatus === "saved"
       ? `자동 저장됨 · ${savedAt}`
@@ -264,6 +264,13 @@ export function SymptomForm() {
           </div>
         </div>
 
+        <PrivacyPanel
+          noSave={noSave}
+          onNoSaveChange={setNoSave}
+          onDeletedAll={handleReset}
+          flushDraft={autosave.flush}
+        />
+
         <form className="grid gap-4" onSubmit={(e) => e.preventDefault()}>
           {/* ① 핵심 증상 — 항상 표시 */}
           <SymptomSectionCard title="핵심 증상 정보">
@@ -301,7 +308,6 @@ export function SymptomForm() {
               key={formKey}
               records={memo.temperatureRecords}
               onChange={(v) => update("temperatureRecords", v)}
-              resetKey={formKey}
             />
 
             <TextArea
