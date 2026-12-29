@@ -1,27 +1,18 @@
 import js from "@eslint/js";
-import globals from "globals";
-import tseslint from "typescript-eslint";
+import nextVitals from "eslint-config-next/core-web-vitals";
+import nextTs from "eslint-config-next/typescript";
 
+// eslint-config-next supplies the React Hooks plugin, browser + Node globals
+// for every source file (including scripts/*.mjs), and the out/ and .next/ ignores.
 const eslintConfig = [
   js.configs.recommended,
-  ...tseslint.configs.recommended,
+  ...nextVitals,
+  ...nextTs,
   {
     files: ["**/*.{ts,tsx}"],
-    languageOptions: {
-      globals: {
-        ...globals.browser,
-        ...globals.node,
-      },
-      parserOptions: {
-        project: false,
-      },
-    },
     rules: {
       "@typescript-eslint/no-unused-vars": ["warn", { argsIgnorePattern: "^_" }],
     },
-  },
-  {
-    ignores: [".next/**", "node_modules/**", "next-env.d.ts"],
   },
 ];
 
